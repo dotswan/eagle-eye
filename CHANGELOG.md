@@ -5,6 +5,13 @@ All notable changes to `dotswan/eagle-eye` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed
+
+- Collector-mode Loki reads can opt into indexed channel and severity filters with `drivers.loki.read.use_stream_labels`. Fields absent from `labels.dynamic` still use JSON filters.
+- Loki activity lookups try a short ULID time window before scanning the usual range on a miss. The first window allows one minute of clock skew and an hour for delivery by default.
+
 ## 1.0.0-beta.3 - 2026-10-16
 
 ### Fixed

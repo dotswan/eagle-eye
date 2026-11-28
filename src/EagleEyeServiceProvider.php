@@ -674,11 +674,13 @@ final class EagleEyeServiceProvider extends ServiceProvider
                     structuredMetadata: null === $selector && (bool) ($read['structured_metadata'] ?? true),
                     labelNames: $dynamic,
                     selector: $selector,
+                    useCollectorStreamLabels: true === ($read['use_stream_labels'] ?? false),
                 ),
                 staticLabels: $staticLabels,
                 defaultRangeDays: (int) ($read['default_range_days'] ?? 30),
                 erasure: $app->make(ErasureRegistry::class),
                 integrity: $app->make(IntegrityLedger::class),
+                findMaxDeliveryDelaySeconds: (int) ($read['find_max_delivery_delay_seconds'] ?? LokiDriver::DEFAULT_FIND_MAX_DELIVERY_DELAY_SECONDS),
             );
         });
 

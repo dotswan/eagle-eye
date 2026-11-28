@@ -90,7 +90,7 @@ LOKI_TENANT_ID=my-app
 EAGLE_EYE_SECURITY_KEY=...
 ```
 
-Run the migration with Loki too: privacy and integrity state is kept in SQL. See [Loki](docs/loki.md).
+Run the migration with Loki too: privacy and integrity state is kept in SQL. Set `drivers.loki.read.use_stream_labels` to `true` if your collector indexes the channel or severity fields listed in `labels.dynamic`. Set `drivers.loki.read.find_max_delivery_delay_seconds` to adjust the one-hour allowance for the first ULID lookup. See [Loki](docs/loki.md).
 
 ## Usage
 

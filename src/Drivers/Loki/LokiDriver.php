@@ -8,6 +8,7 @@ use Dotswan\EagleEye\Drivers\Loki\Writers\StdoutWriter;
 use Dotswan\EagleEye\Drivers\Loki\Writers\SpoolWriter;
 use Dotswan\EagleEye\Drivers\Loki\Writers\PushWriter;
 use InvalidArgumentException;
+use Illuminate\Support\Str;
 use Generator;
 use DateTimeImmutable;
 use Dotswan\EagleEye\Contracts\Driver\FullActivityLogDriverInterface;
@@ -42,6 +43,10 @@ use Dotswan\EagleEye\Contracts\Integrity\IntegrityChainInterface;
  */
 final readonly class LokiDriver implements FullActivityLogDriverInterface, ActivityLogSeriesDriverInterface, StoresFullActivityBodiesInterface
 {
+    public const int DEFAULT_FIND_MAX_DELIVERY_DELAY_SECONDS = 3600;
+
+    private const int FIND_CLOCK_SKEW_SECONDS = 60;
+
     private const int HARD_SCAN_CAP = 1000;
 
     private const int READ_PAGE_ENTRIES = 100;
@@ -58,6 +63,7 @@ final readonly class LokiDriver implements FullActivityLogDriverInterface, Activ
         private int $defaultRangeDays = 30,
         private ?ErasureBarrierInterface $erasure = null,
         private ?IntegrityChainInterface $integrity = null,
+        private int $findMaxDeliveryDelaySeconds = self::DEFAULT_FIND_MAX_DELIVERY_DELAY_SECONDS,
     ) {
     }
 
@@ -132,14 +138,41 @@ final readonly class LokiDriver implements FullActivityLogDriverInterface, Activ
 
     public function find(string $id): ?ActivityEntry
     {
-        $query = new ActivityQuery();
-        [$startNs, $endNs] = $this->bounds($query);
+        [$from, $to] = $this->dateBounds();
+        $logql = $this->translator->exactIdLogql($id, $this->staticLabels);
+        $deadline = $this->reader->deadline();
+
+        if (Str::isUlid($id)) {
+            $timeDigits = strtr(mb_strtoupper(mb_substr($id, 0, 10)), 'ABCDEFGHJKMNPQRSTVWXYZ', 'abcdefghijklmnopqrstuv');
+            $milliseconds = (int) base_convert($timeDigits, 32, 10);
+            $at = DateTimeImmutable::createFromTimestamp(intdiv($milliseconds, 1000))->setMicrosecond($milliseconds % 1000 * 1000);
+            $delay = max(0, $this->findMaxDeliveryDelaySeconds);
+            $start = max($from, $at->modify(sprintf('-%d seconds', self::FIND_CLOCK_SKEW_SECONDS)));
+            $end = $delay > $to->getTimestamp() - $at->getTimestamp()
+                ? $to
+                : min($to, $at->modify(sprintf('+%d seconds', $delay)));
+
+            if ($start < $end && ($start > $from || $end < $to)) {
+                $entry = $this->findInRange($id, $logql, $start, $end, $deadline);
+
+                if ($entry instanceof ActivityEntry) {
+                    return $entry;
+                }
+            }
+        }
+
+        return $this->findInRange($id, $logql, $from, $to, $deadline);
+    }
+
+    private function findInRange(string $id, string $logql, DateTimeImmutable $from, DateTimeImmutable $to, int $deadline): ?ActivityEntry
+    {
         $data = $this->reader->queryRange(
-            $this->translator->exactIdLogql($id, $this->staticLabels),
+            $logql,
             10,
-            $startNs,
-            $endNs,
+            $this->translator->toNanoseconds($from),
+            $this->translator->toNanoseconds($to),
             'backward',
+            $deadline,
         );
 
         foreach ($this->assemble($data, 'backward')['entries'] as [$entry]) {
@@ -684,9 +717,17 @@ final readonly class LokiDriver implements FullActivityLogDriverInterface, Activ
     /** @return array{0: string, 1: string} */
     private function bounds(ActivityQuery $query): array
     {
+        [$from, $to] = $this->dateBounds($query);
+
+        return [$this->translator->toNanoseconds($from), $this->translator->toNanoseconds($to)];
+    }
+
+    /** @return array{0: DateTimeImmutable, 1: DateTimeImmutable} */
+    private function dateBounds(?ActivityQuery $query = null): array
+    {
         $to = $query->to ?? new DateTimeImmutable();
         $from = $query->from ?? $to->modify(sprintf('-%d days', $this->defaultRangeDays));
 
-        return [$this->translator->toNanoseconds($from), $this->translator->toNanoseconds($to)];
+        return [$from, $to];
     }
 }
