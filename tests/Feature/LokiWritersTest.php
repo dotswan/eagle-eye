@@ -20,6 +20,9 @@ use Dotswan\EagleEye\Drivers\Loki\Writers\SpoolWriter;
 use Dotswan\EagleEye\Drivers\Loki\Writers\StdoutWriter;
 use Dotswan\EagleEye\EagleEyeServiceProvider;
 use Dotswan\EagleEye\Enums\SortOrder;
+use Dotswan\EagleEye\Enums\ActivityChannel;
+use Dotswan\EagleEye\Enums\ActivitySeverity;
+use Illuminate\Support\Str;
 use Dotswan\EagleEye\Testing\DriverContractTests;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -209,6 +212,17 @@ function fakeCollectorLokiDriver(array $values): LokiDriver
         new LokiQueryTranslator(selector: '{namespace="my-app"}'),
         ['app' => 'my-app'],
     );
+}
+
+function configuredLokiDriver(): LokiDriver
+{
+    $driver = app(DriverManager::class)->driver('loki');
+
+    if (! $driver instanceof LokiDriver) {
+        throw new LogicException('Expected Loki driver.');
+    }
+
+    return $driver;
 }
 
 it('retries with backoff and recovers through the spool', function (): void {
@@ -411,13 +425,7 @@ it('uses read-side Loki credentials with write-side fallback', function (?array 
     app(DriverManager::class)->forgetDrivers();
     Http::fake(['*' => Http::response(['status' => 'success', 'data' => ['resultType' => 'vector', 'result' => []]])]);
 
-    $driver = app(DriverManager::class)->driver('loki');
-
-    if (! $driver instanceof LokiDriver) {
-        throw new LogicException('Expected Loki driver.');
-    }
-
-    expect($driver->count(new ActivityQuery()))->toBe(0);
+    expect(configuredLokiDriver()->count(new ActivityQuery()))->toBe(0);
     Http::assertSent(static fn (Request $request): bool => $expectedTenant === ($request->header('X-Scope-OrgID')[0] ?? null)
         && $expectedAuthorization === ($request->header('Authorization')[0] ?? null));
 })->with([
@@ -429,6 +437,24 @@ it('uses read-side Loki credentials with write-side fallback', function (?array 
     ],
     'fallback' => [null, null, 'write-tenant', 'Basic '.base64_encode('write-user:write-password')],
 ]);
+
+it('filters collector reads with configured channel and severity stream labels', function (): void {
+    config()->set('eagle-eye.drivers.loki.read.selector', '{app="servisato",service="api"}');
+    config()->set('eagle-eye.drivers.loki.read.use_stream_labels', true);
+    config()->set('eagle-eye.drivers.loki.labels.dynamic', ['channel', 'severity']);
+    Http::fake(static fn () => Http::response(['status' => 'success', 'data' => ['resultType' => 'streams', 'result' => []]]));
+
+    $query = (new ActivityQuery())->channels(ActivityChannel::Auth)->severities(ActivitySeverity::Error);
+    configuredLokiDriver()->search($query);
+
+    config()->set('eagle-eye.drivers.loki.labels.dynamic', ['severity']);
+    app(DriverManager::class)->forgetDrivers();
+    $query->severities(ActivitySeverity::Error, ActivitySeverity::Critical);
+    configuredLokiDriver()->search($query);
+
+    Http::assertSent(static fn (Request $request): bool => '{app="servisato",service="api",channel="auth",severity="error"} |= "{\"eagle_eye\":true,"' === $request->data()['query']);
+    Http::assertSent(static fn (Request $request): bool => '{app="servisato",service="api",severity=~"error|critical"} |= "{\"eagle_eye\":true," | json ee_channel="channel" | ee_channel=~"auth"' === $request->data()['query']);
+});
 
 it('rejects an invalid collector selector during provider boot registration', function (): void {
     config()->set('eagle-eye.drivers.loki.read.selector', '{namespace="my-app"} | json');
@@ -460,7 +486,9 @@ it('reports stdout collector erasure as failed without calling Loki', function (
 });
 
 it('returns only the exact requested Loki entry identity', function (): void {
-    $requested = DriverContractTests::entry(6201);
+    $requestedStorage = DriverContractTests::entry(6201)->toStorage();
+    $requestedStorage['id'] = 'legacy-6201';
+    $requested = ActivityEntry::fromStorage($requestedStorage);
     $wrongStorage = DriverContractTests::entry(6202)->toStorage();
     $wrongStorage['title'] = 'mentions '.$requested->id;
     $wrong = ActivityEntry::fromStorage($wrongStorage);
@@ -481,8 +509,57 @@ it('returns only the exact requested Loki entry identity', function (): void {
 
     expect($driver->find($requested->id)?->id)->toBe($requested->id);
     Http::assertSentCount(1);
-    Http::assertSent(static fn ($request): bool => str_contains($request->url(), $requested->id));
+    Http::assertSent(static function (Request $request) use ($requested): bool {
+        $parameters = $request->data();
+
+        return str_contains($request->url(), $requested->id)
+            && 2_592_000_000_000_000 === (int) $parameters['end'] - (int) $parameters['start'];
+    });
 });
+
+it('tries the bounded ULID window before looking for delayed deliveries', function (?int $allowance, int $lineDelay, int $expectedWindowEnd, int $expectedRequests): void {
+    if (null !== $allowance) {
+        config()->set('eagle-eye.drivers.loki.read.find_max_delivery_delay_seconds', $allowance);
+    }
+
+    $activityTime = time() - 7200;
+    $id = (string) Str::ulid(new DateTimeImmutable('@'.$activityTime.'.123'));
+    $storage = DriverContractTests::entry(6201)->toStorage();
+    $storage['id'] = $id;
+    $lineTime = (string) ($activityTime + $lineDelay).'123000000';
+    $line = json_encode($storage, JSON_THROW_ON_ERROR);
+
+    Http::fake(static function (Request $request) use ($lineTime, $line) {
+        $parameters = $request->data();
+        $values = (int) $parameters['start'] <= (int) $lineTime && (int) $lineTime < (int) $parameters['end']
+            ? [[$lineTime, $line]]
+            : [];
+
+        return Http::response(['status' => 'success', 'data' => [
+            'resultType' => 'streams',
+            'result'     => [['stream' => ['app' => 'laravel'], 'values' => $values]],
+        ]]);
+    });
+
+    expect(configuredLokiDriver()->find($id)?->id)->toBe($id);
+    Http::assertSentCount($expectedRequests);
+    $requests = Http::recorded()->all();
+    $window = $requests[0][0]->data();
+    expect($window['start'])->toBe((string) ($activityTime - 60).'123000000')
+        ->and($window['end'])->toBe((string) ($activityTime + $expectedWindowEnd).'123000000')
+        ->and($window['query'])->toContain(' | ee_id="'.$id.'"');
+
+    if (2 === $expectedRequests) {
+        $fallback = $requests[1][0]->data();
+        expect((int) $fallback['start'])->toBeLessThan((int) $window['start'])
+            ->and((int) $fallback['end'])->toBeGreaterThan((int) $lineTime)
+            ->and($fallback['query'])->toBe($window['query']);
+    }
+})->with([
+    'default interval hit'   => [null, 3500, 3600, 1],
+    'custom interval hit'    => [1200, -15, 1200, 1],
+    'late delivery fallback' => [1200, 4500, 1200, 2],
+]);
 
 it('rejects oversized Loki responses before decoding', function (): void {
     Http::fake(['*' => Http::response(str_repeat('x', 2_097_153))]);

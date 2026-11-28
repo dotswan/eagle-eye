@@ -20,8 +20,9 @@ Rules:
 
 - Labels come from `labels.static` (default `['app' => env('APP_NAME', 'laravel')]`)
   and `labels.dynamic` (default `['env', 'channel', 'severity']`). Only `app`, `env`,
-  `channel`, `severity`, `service`, and `tenant` are allowed. Severity filters require
-  the `severity` dynamic label.
+  `channel`, `severity`, `service`, and `tenant` are allowed. Outside collector mode,
+  severity filters require the `severity` dynamic label; collector reads filter severity
+  from the line body unless stream labels are enabled (see the collector section).
 - When the application boots, the label allowlist is validated and an
   `Dotswan\EagleEye\Exceptions\InvalidLabelException` is thrown for any disallowed
   label or label/metadata key collision. A configured `read.selector` is validated at
@@ -106,10 +107,17 @@ LOKI_READ_TOKEN=secret
 
 `read.selector` is an operator-controlled LogQL stream selector, never request input.
 It must contain at least one matcher and cannot contain a pipeline. Without a selector
-the driver queries its own labels. With a selector the driver uses it verbatim, adds
-the `{"eagle_eye":true,` marker as the first line filter, and extracts required body
-fields into collision-safe `ee_`-prefixed names. Collector mode does not require
-structured metadata and ignores `read.structured_metadata`.
+the driver queries its own labels. With a selector the driver adds the
+`{"eagle_eye":true,` marker as the first line filter and extracts required body
+fields into collision-safe `ee_`-prefixed names. Collector mode ignores
+`read.structured_metadata`.
+
+Set `read.use_stream_labels` to `true` when the collector promotes the channel or
+severity fields listed in `labels.dynamic` on every relevant stream, including
+streams with historical data you still query. Eagle Eye appends exact matchers for
+single values and alternation matchers for multiple values. Fields absent from
+`labels.dynamic` use JSON extraction. The default, `false`, uses JSON extraction for
+both fields.
 
 Collector requirements:
 
@@ -209,6 +217,16 @@ Series (`aggregateSeries()`) use `query_range` with `step` equal to the bucket w
 Loki evaluates `count_over_time(x[step])` at `ts` over `(ts-step, ts]`, so the driver
 queries from `aligned_from + step` and maps each point `ts` to bucket
 `(ts - aligned_from) / step - 1`, which covers `[bucket, bucket + step)`.
+
+### Activity ID lookups
+
+For a ULID, the first exact lookup starts one minute before the encoded creation
+time and ends `read.find_max_delivery_delay_seconds` after it. The default allowance
+is one hour. The driver clips this window to `read.default_range_days` and the
+current time. If the window is empty or a lookup misses, the driver searches the
+usual range. Both requests share the `read.timeout` deadline. This covers collector
+replays that assign a later ingestion timestamp. Other ID formats use the usual
+range in one request.
 
 ## Pagination, gaps, duplicates
 

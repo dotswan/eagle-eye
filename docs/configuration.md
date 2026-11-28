@@ -135,6 +135,8 @@ The `LOKI_*` names are deliberately generic. If another package in your applicat
 | `drivers.loki.read.endpoint` | `LOKI_QUERY_URL` | string | `LOKI_PUSH_URL` or `http://127.0.0.1:3100` | Query API base URL. Excluded from outbound capture. |
 | `drivers.loki.read.timeout` | — | int (seconds) | `15` | Whole-operation deadline per query. |
 | `drivers.loki.read.default_range_days` | — | int | `30` | Time range applied when a query has none (Loki requires bounded ranges). |
+| `drivers.loki.read.find_max_delivery_delay_seconds` | — | int (seconds) | `3600` | Delivery allowance after the ULID timestamp for the first activity ID lookup. Negative values are treated as zero. A miss uses the default read range under the same read timeout. |
+| `drivers.loki.read.use_stream_labels` | — | bool | `false` | In collector mode, filter on indexed channel and severity labels listed in `labels.dynamic`. Enable only when the collector promotes those fields to stream labels. |
 | `drivers.loki.read.structured_metadata` | `LOKI_STRUCTURED_METADATA` | bool | `true` | Filter on Loki structured metadata. Set `false` for Loki deployments without structured metadata (JSON extraction is used instead). Ignored when `selector` is set. |
 | `drivers.loki.read.selector` | `EAGLE_EYE_LOKI_READ_SELECTOR` | ?string | `null` | Complete LogQL stream selector such as `{namespace="my-app-prod",stream="stdout"}`. Enables collector mode: entries are read from the JSON body written by the `stdout` writer. Validated at boot. |
 | `drivers.loki.read.tenant` | `LOKI_READ_TENANT_ID` | ?string | write tenant | Read tenant. |

@@ -30,6 +30,7 @@ final readonly class LokiQueryTranslator
         private bool $structuredMetadata = true,
         private array $labelNames = ['env', 'channel', 'severity'],
         private ?string $selector = null,
+        private bool $useCollectorStreamLabels = false,
     ) {
     }
 
@@ -177,7 +178,17 @@ final readonly class LokiQueryTranslator
     private function selector(ActivityQuery $query, array $staticLabels): string
     {
         if (null !== $this->selector) {
-            return $this->selector;
+            $matchers = [];
+
+            foreach ($this->channelAndSeverityFilters($query) as $field => $values) {
+                if ([] !== $values && $this->usesCollectorStreamLabel($field)) {
+                    $matchers[] = $this->enumMatcher($field, $values, exactSingle: true);
+                }
+            }
+
+            return [] === $matchers
+                ? $this->selector
+                : mb_substr($this->selector, 0, -1).','.implode(',', $matchers).'}';
         }
 
         $matchers = [];
@@ -187,11 +198,7 @@ final readonly class LokiQueryTranslator
         }
 
         if ([] !== $query->channels) {
-            $channels = array_map(
-                fn (ActivityChannel $channel): string => $this->escapeRegex($channel->value),
-                $query->channels,
-            );
-            $matchers['channel'] = sprintf('channel=~%s', $this->quote(implode('|', $channels)));
+            $matchers['channel'] = $this->enumMatcher('channel', $query->channels);
         }
 
         if ([] !== $query->severities) {
@@ -201,14 +208,36 @@ final readonly class LokiQueryTranslator
                 );
             }
 
-            $severities = array_map(
-                fn (ActivitySeverity $severity): string => $this->escapeRegex($severity->value),
-                $query->severities,
-            );
-            $matchers['severity'] = sprintf('severity=~%s', $this->quote(implode('|', $severities)));
+            $matchers['severity'] = $this->enumMatcher('severity', $query->severities);
         }
 
         return sprintf('{%s}', implode(',', array_values($matchers)));
+    }
+
+    /** @return array<string, list<ActivityChannel|ActivitySeverity>> */
+    private function channelAndSeverityFilters(ActivityQuery $query): array
+    {
+        return [
+            ActivityLogField::Channel->value  => $query->channels,
+            ActivityLogField::Severity->value => $query->severities,
+        ];
+    }
+
+    private function usesCollectorStreamLabel(string $field): bool
+    {
+        return $this->useCollectorStreamLabels && in_array($field, $this->labelNames, true);
+    }
+
+    /** @param non-empty-list<ActivityChannel|ActivitySeverity> $values */
+    private function enumMatcher(string $field, array $values, bool $exactSingle = false): string
+    {
+        if ($exactSingle && 1 === count($values)) {
+            return $field.'='.$this->quote($values[0]->value);
+        }
+
+        $escaped = array_map(fn (ActivityChannel|ActivitySeverity $value): string => $this->escapeRegex($value->value), $values);
+
+        return $field.'=~'.$this->quote(implode('|', $escaped));
     }
 
     /**
@@ -274,24 +303,13 @@ final readonly class LokiQueryTranslator
         $fields = $extraFields;
         $filters = [];
 
-        if ($this->collectorMode() && [] !== $query->channels) {
-            $field = ActivityLogField::Channel->value;
-            $fields[] = $field;
-            $channels = array_map(
-                fn (ActivityChannel $channel): string => $this->escapeRegex($channel->value),
-                $query->channels,
-            );
-            $filters[] = sprintf('| %s=~%s', $this->jsonIdentifier($field), $this->quote(implode('|', $channels)));
-        }
-
-        if ($this->collectorMode() && [] !== $query->severities) {
-            $field = ActivityLogField::Severity->value;
-            $fields[] = $field;
-            $severities = array_map(
-                fn (ActivitySeverity $severity): string => $this->escapeRegex($severity->value),
-                $query->severities,
-            );
-            $filters[] = sprintf('| %s=~%s', $this->jsonIdentifier($field), $this->quote(implode('|', $severities)));
+        if ($this->collectorMode()) {
+            foreach ($this->channelAndSeverityFilters($query) as $field => $values) {
+                if ([] !== $values && ! $this->usesCollectorStreamLabel($field)) {
+                    $fields[] = $field;
+                    $filters[] = '| '.$this->enumMatcher($this->jsonIdentifier($field), $values);
+                }
+            }
         }
 
         if ([] !== $query->actions) {

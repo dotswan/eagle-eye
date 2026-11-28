@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use Dotswan\EagleEye\Drivers\Loki\LokiDriver;
+
 return [
     'security_key' => env('EAGLE_EYE_SECURITY_KEY'),
     'enabled'      => env('EAGLE_EYE_ENABLED', true),
@@ -31,13 +33,15 @@ return [
                 'timeout'  => 5,
             ],
             'read' => [
-                'endpoint'            => env('LOKI_QUERY_URL', env('LOKI_PUSH_URL', 'http://127.0.0.1:3100')),
-                'timeout'             => 15,
-                'default_range_days'  => 30,
-                'structured_metadata' => env('LOKI_STRUCTURED_METADATA', true),
-                'selector'            => env('EAGLE_EYE_LOKI_READ_SELECTOR'),
-                'tenant'              => env('LOKI_READ_TENANT_ID', env('LOKI_TENANT_ID')),
-                'auth'                => ['type' => env('LOKI_READ_AUTH', env('LOKI_AUTH', 'none')), 'username' => env('LOKI_READ_USER', env('LOKI_USER')), 'password' => env('LOKI_READ_TOKEN', env('LOKI_TOKEN'))],
+                'endpoint'                        => env('LOKI_QUERY_URL', env('LOKI_PUSH_URL', 'http://127.0.0.1:3100')),
+                'timeout'                         => 15,
+                'default_range_days'              => 30,
+                'find_max_delivery_delay_seconds' => LokiDriver::DEFAULT_FIND_MAX_DELIVERY_DELAY_SECONDS,
+                'use_stream_labels'               => false,
+                'structured_metadata'             => env('LOKI_STRUCTURED_METADATA', true),
+                'selector'                        => env('EAGLE_EYE_LOKI_READ_SELECTOR'),
+                'tenant'                          => env('LOKI_READ_TENANT_ID', env('LOKI_TENANT_ID')),
+                'auth'                            => ['type' => env('LOKI_READ_AUTH', env('LOKI_AUTH', 'none')), 'username' => env('LOKI_READ_USER', env('LOKI_USER')), 'password' => env('LOKI_READ_TOKEN', env('LOKI_TOKEN'))],
             ],
             'labels' => ['static' => ['app' => env('APP_NAME', 'laravel')], 'dynamic' => ['env', 'channel', 'severity']],
         ],
